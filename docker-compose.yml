@@ -1,0 +1,34 @@
+version: '3.8'
+
+services:
+  agent-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agent-ui
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      # Next.js配置
+      - NODE_ENV=production
+      - NEXT_TELEMETRY_DISABLED=1
+      - PORT=3000
+    # 加入 wechat-rag 网络
+    networks:
+      - wechat-rag-proxy
+    # 健康检查
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # 重启策略
+    restart: unless-stopped
+# 使用已存在的 wechat-rag 网络
+networks:
+  wechat-rag-proxy:
+    name: wechat-rag-agent_wechat-rag
+    external: true
