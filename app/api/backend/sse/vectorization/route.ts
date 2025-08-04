@@ -1,8 +1,5 @@
 import {NextRequest} from 'next/server';
 
-// 配置常量
-const BACKEND_TIMEOUT = 30000; // 30秒超时
-
 export async function GET(request: NextRequest) {
     const {searchParams} = new URL(request.url);
     const baseUrl = searchParams.get('baseUrl') || process.env.BACKEND_API_URL;
@@ -24,9 +21,7 @@ export async function GET(request: NextRequest) {
     let backendResponse: Response;
 
     try {
-        // 创建到后端的请求，带超时控制
-        const timeoutSignal = AbortSignal.timeout(BACKEND_TIMEOUT);
-        const combinedSignal = AbortSignal.any([abortController.signal, timeoutSignal]);
+        const combinedSignal = AbortSignal.any([abortController.signal]);
 
         backendResponse = await fetch(targetUrl, {
             method: 'GET',
