@@ -1,79 +1,109 @@
 'use client';
 
 import {useCallback, useEffect, useState} from 'react';
+import {toast} from 'sonner';
 import {useApp} from '@/contexts/app-context';
 import {SyncStatus} from '@/lib/types';
 import {Card, CardContent, CardDescription, CardHeader, CardTitle} from '@/components/ui/card';
 import {Button} from '@/components/ui/button';
 import {Badge} from '@/components/ui/badge';
 import {ScrollArea} from '@/components/ui/scroll-area';
-import {AlertCircle, ArrowLeft, CheckCircle, Clock, Database, Plus, RefreshCw, Settings, XCircle} from 'lucide-react';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle
+} from '@/components/ui/dialog';
+import {
+    AlertCircle,
+    ArrowLeft,
+    CheckCircle,
+    Clock,
+    Database,
+    Plus,
+    RefreshCw,
+    Settings,
+    Trash2,
+    XCircle
+} from 'lucide-react';
 import {SyncProgressMonitor} from './sync-progress-monitor';
 import {NewSyncDialog} from './new-sync-dialog';
 import {Switch} from '@/components/ui/switch';
 
 export function SyncView() {
-    const {vectorization, setCurrentView} = useApp();
-    const [syncStatuses, setSyncStatuses] = useState<SyncStatus[]>([]);
+    const {vectorization, setCurrentView, refreshSyncStatus, syncStatus, runningTalkers} = useApp();
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [showNewSyncDialog, setShowNewSyncDialog] = useState(false);
-    const [updatingAutoSync, setUpdatingAutoSync] = useState<{ [key: string]: boolean }>({});
     const [syncSummary, setSyncSummary] = useState({
         totalGroups: 0,
         syncedGroups: 0,
-        processingGroups: 0,
-        failedGroups: 0,
+        processingGroups: 0
     });
+    // 清除数据相关状态
+    const [showClearConfirmDialog, setShowClearConfirmDialog] = useState(false);
+    const [clearing, setClearing] = useState(false);
+    const [clearingTalker, setClearingTalker] = useState<SyncStatus | null>(null);
 
     // 切换群自动同步设置
     const toggleGroupAutoSync = useCallback(async (talker: string, enabled: boolean) => {
-        setUpdatingAutoSync(prev => ({...prev, [talker]: true}));
-        try {
-            await vectorization.updateGroupAutoSync(talker, enabled);
-            const talkersAutoSync = await vectorization.getGroupAutoSync()
-            talkersAutoSync.forEach((item) => {
-                setSyncStatuses(prev => {
-                    return prev.map(status => {
-                        return status.talker === item ? {...status, enabled: enabled} : status;
-                    })
-                })
-            })
-            await refreshSyncStatus()
-        } catch (error) {
-            console.error('更新自动同步设置失败:', error);
-        } finally {
-            setUpdatingAutoSync(prev => ({...prev, [talker]: false}));
-        }
-    }, [vectorization]);
+        await vectorization.updateGroupAutoSync(talker, enabled);
+        await refreshSyncStatus();
+    }, []);
 
-    // 刷新同步状态
-    const refreshSyncStatus = useCallback(async () => {
-        setIsRefreshing(true);
-        try {
-            const statuses = await vectorization.getSyncStatus();
-            const talkersAutoSync = await vectorization.getGroupAutoSync()
-            talkersAutoSync.forEach((item) => {
-                statuses.forEach((status) => {
-                    if (status.talker === item) {
-                        status.enabled = true;
-                    }
-                })
-            })
-            setSyncStatuses(statuses);
+    // 显示清空确认对话框
+    const showClearConfirm = useCallback((talker: SyncStatus) => {
+        setClearingTalker(talker);
+        setShowClearConfirmDialog(true);
+    }, []);
 
-            const summary = await vectorization.getSyncSummary();
-            setSyncSummary(summary);
-        } catch (error) {
-            console.error('刷新同步状态失败:', error);
+    // 清空单个群的同步数据
+    const handleClearGroupData = useCallback(async () => {
+        if (!clearingTalker) return;
+        setClearing(true)
+        try {
+            await vectorization.clearGroupSyncData(clearingTalker.talker);
+            await refreshSyncStatus();
+            setShowClearConfirmDialog(false);
+            toast.success(`成功清除群 "${clearingTalker.talkerName}" 的同步数据`);
         } finally {
-            setIsRefreshing(false);
+            setClearingTalker(null);
+            setClearing(false);
         }
-    }, [vectorization]);
+    }, [clearingTalker, clearing]);
 
     // 初始加载
     useEffect(() => {
-        refreshSyncStatus();
-    }, [refreshSyncStatus]);
+        if (!vectorization.isRunning && vectorization.runningTalkers.size === 0) {
+            setIsRefreshing(true);
+            // 所有任务完成时刷新状态
+            refreshSyncStatus().then(() => {
+                setIsRefreshing(false);
+            })
+        }
+    }, [vectorization.isRunning, vectorization.runningTalkers.size]);
+
+    useEffect(() => {
+        if (vectorization.isRunning) {
+            console.log(`向量化任务正在运行，跳过更新同步状态`);
+            return;
+        }
+        setSyncSummary({
+            totalGroups: syncStatus.length,
+            syncedGroups: syncStatus.filter(s => s.status === 'completed').length,
+            processingGroups: 0
+        });
+    }, [syncStatus, vectorization.isRunning]);
+
+    useEffect(() => {
+        setSyncSummary((prev) => {
+            return {
+                ...prev,
+                processingGroups: runningTalkers.size
+            }
+        })
+    }, [runningTalkers]);
 
     // 状态图标和颜色
     const getStatusInfo = (status: SyncStatus['status']) => {
@@ -148,7 +178,7 @@ export function SyncView() {
                 </div>
 
                 {/* 统计概览 */}
-                <div className="grid grid-cols-4 gap-4 mt-6">
+                <div className="grid grid-cols-3 gap-4 mt-6">
                     <Card>
                         <CardContent className="p-4">
                             <div className="flex items-center gap-2">
@@ -182,17 +212,6 @@ export function SyncView() {
                             </div>
                         </CardContent>
                     </Card>
-                    <Card>
-                        <CardContent className="p-4">
-                            <div className="flex items-center gap-2">
-                                <XCircle className="w-4 h-4 text-red-600"/>
-                                <div>
-                                    <p className="text-sm text-muted-foreground">失败</p>
-                                    <p className="text-2xl font-bold text-red-600">{syncSummary.failedGroups}</p>
-                                </div>
-                            </div>
-                        </CardContent>
-                    </Card>
                 </div>
             </div>
 
@@ -209,7 +228,7 @@ export function SyncView() {
                         </CardHeader>
                         <CardContent>
                             <ScrollArea className="h-[400px]">
-                                {syncStatuses.length === 0 ? (
+                                {syncStatus.length === 0 ? (
                                     <div className="text-center py-8 text-muted-foreground">
                                         <Database className="w-12 h-12 mx-auto mb-4 opacity-50"/>
                                         <p>暂无同步记录</p>
@@ -217,7 +236,7 @@ export function SyncView() {
                                     </div>
                                 ) : (
                                     <div className="space-y-4">
-                                        {syncStatuses.map((status, index) => {
+                                        {syncStatus.map((status, index) => {
                                             const statusInfo = getStatusInfo(status.status);
                                             const StatusIcon = statusInfo.icon;
 
@@ -242,19 +261,36 @@ export function SyncView() {
                                                                     <span>上次同步: {status.lastSyncTime} | 最新消息: {formatTime(status.lastSeq)}</span>
                                                                 </div>
 
-                                                                {/* 自动同步设置 */}
+                                                                {/* 操作区域 */}
                                                                 <div
                                                                     className="flex items-center justify-between pt-2 border-t">
-                                                                    <div className="flex items-center gap-2 text-sm">
-                                                                        <Settings className="w-3 h-3"/>
-                                                                        <span>自动同步</span>
+                                                                    {/* 自动同步设置 */}
+                                                                    <div className="flex items-center gap-4">
+                                                                        <div
+                                                                            className="flex items-center gap-2 text-sm">
+                                                                            <Settings className="w-3 h-3"/>
+                                                                            <span>自动同步</span>
+                                                                        </div>
+                                                                        <Switch
+                                                                            checked={status.enabled || false}
+                                                                            onCheckedChange={(checked) => toggleGroupAutoSync(status.talker, checked)}
+                                                                            className="scale-100"
+                                                                        />
                                                                     </div>
-                                                                    <Switch
-                                                                        checked={status.enabled || false}
-                                                                        onCheckedChange={(checked) => toggleGroupAutoSync(status.talker, checked)}
-                                                                        disabled={updatingAutoSync[status.talker] || false}
-                                                                        className="scale-75"
-                                                                    />
+
+                                                                    {/* 清空数据按钮 */}
+                                                                    {status.status === 'completed' && !runningTalkers.has(status.talker) && (
+                                                                        <Button
+                                                                            variant="ghost"
+                                                                            size="sm"
+                                                                            onClick={() => showClearConfirm(status)}
+                                                                            disabled={clearingTalker === status}
+                                                                            className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                                                        >
+                                                                            <Trash2 className="w-3 h-3 mr-1"/>
+                                                                            清除同步数据
+                                                                        </Button>
+                                                                    )}
                                                                 </div>
                                                             </div>
                                                         </div>
@@ -279,6 +315,46 @@ export function SyncView() {
                 onOpenChange={setShowNewSyncDialog}
                 onSyncCreated={refreshSyncStatus}
             />
+
+            {/* 清空数据确认对话框 */}
+            <Dialog
+                open={showClearConfirmDialog}
+                onOpenChange={(open) => {
+                    if (!clearing) {
+                        setClearingTalker(null);
+                        setShowClearConfirmDialog(open);
+                    }
+                }}
+            >
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>清除同步数据</DialogTitle>
+                        <DialogDescription>
+                            此操作将永久删除向量数据库中 "{clearingTalker?.talkerName}" 的所有同步数据和聊天历史记录。
+                            此操作无法撤销。您确定要继续吗？
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter>
+                        <Button
+                            variant="outline"
+                            onClick={() => {
+                                setShowClearConfirmDialog(false);
+                                setClearingTalker(null);
+                            }}
+                            disabled={clearing}
+                        >
+                            取消
+                        </Button>
+                        <Button
+                            variant="destructive"
+                            onClick={handleClearGroupData}
+                            disabled={clearing}
+                        >
+                            {clearing ? '清除中...' : '确认清除'}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </div>
     );
 }

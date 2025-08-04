@@ -140,49 +140,6 @@ export class VectorizationService extends ApiClient {
         return this.startVectorizationWithProgress(request, onProgress, onError, onComplete);
     }
 
-    // 检查特定群是否需要同步
-    async isSyncNeeded(talker: string): Promise<boolean> {
-        try {
-            const syncStatuses = await this.getSyncStatus();
-            const groupStatus = syncStatuses.find(status => status.talker === talker);
-
-            if (!groupStatus) {
-                return true; // 没有同步记录，需要同步
-            }
-
-            // 如果状态是失败或处理中，需要重新同步
-            return groupStatus.status === 'failed' || groupStatus.status === 'processing';
-        } catch (error) {
-            return true; // 出错时默认需要同步
-        }
-    }
-
-    // 获取同步统计信息
-    async getSyncSummary(): Promise<{
-        totalGroups: number;
-        syncedGroups: number;
-        processingGroups: number;
-        failedGroups: number;
-    }> {
-        try {
-            const syncStatuses = await this.getSyncStatus();
-
-            return {
-                totalGroups: syncStatuses.length,
-                syncedGroups: syncStatuses.filter(s => s.status === 'completed').length,
-                processingGroups: syncStatuses.filter(s => s.status === 'processing').length,
-                failedGroups: syncStatuses.filter(s => s.status === 'failed').length,
-            };
-        } catch (error) {
-            return {
-                totalGroups: 0,
-                syncedGroups: 0,
-                processingGroups: 0,
-                failedGroups: 0,
-            };
-        }
-    }
-
     // 更新群的自动同步设置
     async updateGroupAutoSync(talker: string, enabled: boolean): Promise<void> {
         await this.put(`/api/backend/proxy/api/chatlog/autosync?baseUrl=${this.baseUrl}`, {
@@ -194,5 +151,15 @@ export class VectorizationService extends ApiClient {
     // 获取群的自动同步配置
     async getAutoSyncConfig(): Promise<string[]> {
         return await this.get<string[]>(`/api/backend/proxy/api/chatlog/autosync?baseUrl=${this.baseUrl}`);
+    }
+
+    // 清空所有同步数据
+    async clearAllSyncData(): Promise<void> {
+        await this.delete(`/api/backend/proxy/api/vectorization/sync?baseUrl=${this.baseUrl}`);
+    }
+
+    // 清空单个群的同步数据
+    async clearGroupSyncData(talker: string): Promise<void> {
+        await this.delete(`/api/backend/proxy/api/vectorization/sync/${encodeURIComponent(talker)}?baseUrl=${this.baseUrl}`);
     }
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import {createContext, useCallback, useContext, useEffect, useMemo, useState} from 'react';
+import {createContext, useCallback, useContext, useEffect, useState} from 'react';
 import {AppSettings, Conversation, SyncStatus, UIState} from '@/lib/types';
 import {useSettings} from '@/hooks/use-settings';
 import {useChat} from '@/hooks/use-chat';
@@ -25,6 +25,7 @@ interface AppContextType {
 
     // Vectorization
     vectorization: ReturnType<typeof useVectorization>;
+    runningTalkers: Set<string>;
 
     // WeChat
     wechat: ReturnType<typeof useWeChat>;
@@ -132,9 +133,17 @@ export function AppProvider({children}: { children: React.ReactNode }) {
 
     // 刷新同步状态
     const refreshSyncStatus = useCallback(async () => {
+        console.log(`刷新同步状态...`);
         try {
-            const statuses = await vectorization.getSyncStatus();
-            setSyncStatus(statuses);
+            const [statuses, talkersAutoSync] = await Promise.all([
+                vectorization.getSyncStatus(),
+                vectorization.getGroupAutoSync(),
+            ]);
+            // 更新状态逻辑
+            setSyncStatus(statuses.map(status => ({
+                ...status,
+                enabled: talkersAutoSync.includes(status.talker),
+            })))
         } catch (error) {
             console.error('刷新同步状态失败:', error);
         }
@@ -174,6 +183,7 @@ export function AppProvider({children}: { children: React.ReactNode }) {
 
         // Vectorization
         vectorization,
+        runningTalkers: vectorization.runningTalkers,
 
         // WeChat
         wechat,

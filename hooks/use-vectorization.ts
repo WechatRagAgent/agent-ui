@@ -1,14 +1,14 @@
 'use client';
 
-import {useCallback, useEffect, useRef, useState} from 'react';
-import {AppSettings, ProgressResponse, VectorizationRequest} from '@/lib/types';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {AppSettings, ProgressResponse} from '@/lib/types';
 import {VectorizationService} from '@/lib/api/vectorization';
 
 export function useVectorization(settings: AppSettings) {
     const [isRunning, setIsRunning] = useState(false);
     const [progress, setProgress] = useState<ProgressResponse | null>(null);
-    const [error, setError] = useState<string | null>(null);
     const [completedTasks, setCompletedTasks] = useState<ProgressResponse[]>([]);
+    const [runningTalkers, setRunningTalkers] = useState<Set<string>>(new Set());
 
     const serviceRef = useRef<VectorizationService | null>(null);
     const abortControllerRef = useRef<{ abort: () => void } | null>(null);
@@ -27,52 +27,6 @@ export function useVectorization(settings: AppSettings) {
         };
     }, []);
 
-    // Start vectorization process
-    const startVectorization = useCallback(async (request: VectorizationRequest) => {
-        if (!serviceRef.current) {
-            const error = new Error('Vectorization service not initialized');
-            setError(error.message);
-            return;
-        }
-
-        if (isRunning) {
-            console.warn('Vectorization already running');
-            return;
-        }
-
-        setIsRunning(true);
-        setError(null);
-        setProgress(null);
-
-        try {
-            const cleanup = await serviceRef.current.startVectorizationWithProgress(
-                request,
-                (progressData) => {
-                    setProgress(progressData);
-                },
-                (error) => {
-                    setError(error.message);
-                    setIsRunning(false);
-                },
-                () => {
-                    setIsRunning(false);
-
-                    // Move current progress to completed tasks
-                    if (progress) {
-                        setCompletedTasks(prev => [...prev, progress]);
-                    }
-                }
-            );
-
-            // 存储清理函数，替代 AbortController
-            abortControllerRef.current = {abort: cleanup};
-        } catch (error) {
-            const err = error instanceof Error ? error : new Error('Vectorization failed');
-            setError(err.message);
-            setIsRunning(false);
-        }
-    }, [isRunning, progress]);
-
     // Stop current vectorization
     const stopVectorization = useCallback(() => {
         if (abortControllerRef.current) {
@@ -80,13 +34,11 @@ export function useVectorization(settings: AppSettings) {
             abortControllerRef.current = null;
         }
         setIsRunning(false);
-        setError(null);
     }, []);
 
     // Clear progress data
     const clearProgress = useCallback(() => {
         setProgress(null);
-        setError(null);
     }, []);
 
     // Delete completed task
@@ -98,33 +50,8 @@ export function useVectorization(settings: AppSettings) {
             setCompletedTasks(prev => prev.filter(task => task.taskId !== taskId));
         } catch (error) {
             console.error('Failed to delete task:', error);
-            const err = error instanceof Error ? error : new Error('Failed to delete task');
         }
     }, []);
-
-    // Get vectorization status
-    const getStatus = useCallback(() => {
-        if (isRunning && progress) {
-            return {
-                status: 'running' as const,
-                percentage: progress.percentage,
-                totalCount: progress.totalCount,
-                processedCount: progress.processedCount,
-                timeRemaining: calculateTimeRemaining(progress),
-            };
-        }
-
-        if (error) {
-            return {
-                status: 'error' as const,
-                error,
-            };
-        }
-
-        return {
-            status: 'idle' as const,
-        };
-    }, [isRunning, progress, error]);
 
     // Calculate estimated time remaining
     const calculateTimeRemaining = (progress: ProgressResponse): string => {
@@ -152,38 +79,10 @@ export function useVectorization(settings: AppSettings) {
         return `~${minutes} minute${minutes > 1 ? 's' : ''}`;
     };
 
-    // Check if vectorization is needed
-    const isVectorizationNeeded = useCallback((groups: string[], dateRange: { start: string; end: string }) => {
-        // Simple heuristic - if no completed tasks or date range changed
-        if (completedTasks.length === 0) return true;
-
-        // Check if any of the selected groups need vectorization
-        const hasRecentTask = completedTasks.some(task =>
-            groups.some(group => task.talker.includes(group)) &&
-            task.timeRange.includes(dateRange.start) &&
-            task.timeRange.includes(dateRange.end)
-        );
-
-        return !hasRecentTask;
-    }, [completedTasks]);
-
     // 获取同步状态
     const getSyncStatus = useCallback(async () => {
         if (!serviceRef.current) return [];
         return serviceRef.current.getSyncStatus();
-    }, []);
-
-    // 获取同步统计
-    const getSyncSummary = useCallback(async () => {
-        if (!serviceRef.current) {
-            return {
-                totalGroups: 0,
-                syncedGroups: 0,
-                processingGroups: 0,
-                failedGroups: 0,
-            };
-        }
-        return serviceRef.current.getSyncSummary();
     }, []);
 
     // 为特定群启动同步
@@ -200,43 +99,44 @@ export function useVectorization(settings: AppSettings) {
             return;
         }
 
-        try {
-            // 在启动前设置运行状态和清理错误，但不重置progress（避免闪烁）
-            setIsRunning(true);
-            setError(null);
-
-            return serviceRef.current.startSyncForGroup(
-                talker,
-                timeRange,
-                (progressData) => {
-                    console.log('Hook received progress data, updating state:', progressData);
-                    setProgress(progressData);
-                    if (onProgress) {
-                        onProgress(progressData);
-                    }
-                },
-                (error) => {
-                    setError(error.message);
-                    setIsRunning(false);
-                    if (onError) {
-                        onError(error);
-                    }
-                },
-                () => {
-                    setIsRunning(false);
-                    if (onComplete) {
-                        onComplete();
-                    }
+        setIsRunning(true);
+        setRunningTalkers(prev => {
+            return new Set([...prev, talker]);
+        });
+        // 在启动前设置运行状态和清理错误，但不重置progress（避免闪烁）
+        return serviceRef.current.startSyncForGroup(
+            talker,
+            timeRange,
+            (progressData) => {
+                console.log('Hook received progress data, updating state:', progressData);
+                setProgress(progressData);
+                if (onProgress) {
+                    onProgress(progressData);
                 }
-            );
-        } catch (error) {
-            const err = error instanceof Error ? error : new Error('Sync failed');
-            setError(err.message);
-            setIsRunning(false);
-            if (onError) {
-                onError(err);
+            },
+            (error) => {
+                setRunningTalkers(prev => {
+                    const newSet = new Set(prev);
+                    newSet.delete(talker);
+                    return newSet;
+                });
+                setIsRunning(false);
+                if (onError) {
+                    onError(error);
+                }
+            },
+            () => {
+                setRunningTalkers(prev => {
+                    const newSet = new Set(prev);
+                    newSet.delete(talker);
+                    return newSet;
+                });
+                setIsRunning(false);
+                if (onComplete) {
+                    onComplete();
+                }
             }
-        }
+        );
     }, []);
 
     // 更新群的自动同步设置
@@ -256,23 +156,31 @@ export function useVectorization(settings: AppSettings) {
         return serviceRef.current.getAutoSyncConfig();
     }, []);
 
-    return {
+    // 清空单个群的同步数据
+    const clearGroupSyncData = useCallback(async (talker: string) => {
+        if (!serviceRef.current) {
+            throw new Error('Vectorization service not initialized');
+        }
+        return serviceRef.current.clearGroupSyncData(talker);
+    }, []);
+
+    return useMemo(() => ({
         isRunning,
         progress,
-        error,
         completedTasks,
-        startVectorization,
         stopVectorization,
         clearProgress,
         deleteCompletedTask,
-        getStatus,
-        isVectorizationNeeded,
-        setError,
-        // 新增的同步相关方法
         getSyncStatus,
-        getSyncSummary,
         startSyncForGroup,
         updateGroupAutoSync,
-        getGroupAutoSync
-    };
+        getGroupAutoSync,
+        clearGroupSyncData,
+        runningTalkers
+    }), [
+        isRunning,
+        progress,
+        completedTasks,
+        runningTalkers
+    ])
 }
